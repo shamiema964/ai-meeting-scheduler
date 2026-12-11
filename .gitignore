@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+.env
+credentials.json
+token.json
+data.db
+_backup_*/
+all-code.txt
+*.pyc
+.vscode/

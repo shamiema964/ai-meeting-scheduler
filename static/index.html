@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Meeting Scheduler Bot</title>
+<style>
+  *{box-sizing:border-box}
+  body{font-family:system-ui,sans-serif;background:#f3f4f6;margin:0;display:flex;justify-content:center;padding:16px}
+  .card{background:#fff;width:100%;max-width:560px;border-radius:14px;box-shadow:0 4px 20px #0001;display:flex;flex-direction:column;height:92vh}
+  header{padding:14px 18px;border-bottom:1px solid #eee;display:flex;justify-content:space-between;align-items:center}
+  h1{font-size:17px;margin:0}
+  #usage{font-size:12px;color:#555;text-align:right}
+  #who{font-size:12px;color:#555;margin-top:2px}
+  #who a{color:#2563eb;cursor:pointer;text-decoration:underline;margin-left:6px}
+  #login{padding:18px;display:flex;flex-direction:column;gap:10px}
+  input{padding:10px;border:1px solid #ddd;border-radius:8px;font-size:15px}
+  button{padding:10px 16px;border:0;border-radius:8px;background:#2563eb;color:#fff;font-size:15px;cursor:pointer}
+  #chat{display:none;flex:1;flex-direction:column;min-height:0}
+  #msgs{flex:1;overflow:auto;padding:14px;display:flex;flex-direction:column;gap:8px}
+  .m{max-width:82%;padding:9px 13px;border-radius:12px;white-space:pre-wrap;line-height:1.4}
+  .m a{color:#2563eb}
+  .u{align-self:flex-end;background:#2563eb;color:#fff}
+  .b{align-self:flex-start;background:#eef0f3}
+  .ok{background:#ecfdf5;border:1px solid #a7f3d0}
+  .chips{display:flex;flex-wrap:wrap;gap:8px;align-self:flex-start;max-width:92%}
+  .chip{padding:8px 14px;border-radius:999px;background:#1e40af;color:#fff;font-size:14px}
+  .chip:disabled{opacity:.4;cursor:default}
+  .pick{align-self:flex-start;background:#eef0f3;padding:10px 13px;border-radius:12px;display:flex;flex-direction:column;gap:6px}
+  .pick select,.pick input[type=date]{padding:8px;border-radius:8px;border:1px solid #ccc;font-size:15px;min-width:210px;background:#fff}
+  .pick small{color:#555;font-size:12px}
+  .pick .err{color:#b91c1c}
+  #bar{display:flex;gap:8px;padding:12px;border-top:1px solid #eee}
+  #bar input{flex:1}
+</style>
+</head>
+<body>
+<div class="card">
+  <header>
+    <div>
+      <h1>Meeting Scheduler</h1>
+      <div id="who"></div>
+    </div>
+    <div id="usage"></div>
+  </header>
+
+  <div id="login">
+    <input id="name" placeholder="Your name">
+    <input id="email" type="email" placeholder="Your email">
+    <button onclick="register()">Start chatting</button>
+  </div>
+
+  <div id="chat">
+    <div id="msgs"></div>
+    <div id="bar">
+      <input id="text" placeholder="Choose an option above, or type a message (optional)" onkeydown="if(event.key==='Enter')send()">
+      <button onclick="send()">Send</button>
+    </div>
+  </div>
+</div>
+
+<script>
+let email = localStorage.getItem('email') || '';
+let userName = localStorage.getItem('name') || '';
+const $ = id => document.getElementById(id);
+const MENU = ['Schedule an appointment', 'Update my appointment', 'Cancel my appointment', 'Something else'];
+const DAY_NAMES = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const esc = s => s.replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+function scrollDown(){ $('msgs').scrollTop = $('msgs').scrollHeight; }
+
+function add(text, cls){
+  const d = document.createElement('div');
+  d.className = 'm ' + cls;
+  d.textContent = text;
+  $('msgs').appendChild(d);
+  scrollDown();
+  return d;
+}
+
+function lockChoices(){
+  document.querySelectorAll('.chip, .pick select, .pick input').forEach(e => e.disabled = true);
+}
+
+function fmtTime(t){
+  const [h, m] = t.split(':').map(Number);
+  const ap = h >= 12 ? 'PM' : 'AM';
+  return (((h + 11) % 12) + 1) + ':' + String(m).padStart(2, '0') + ' ' + ap;
+}
+
+function fmtDate(d){
+  return new Date(d + 'T00:00:00').toLocaleDateString(undefined, {weekday:'long', day:'numeric', month:'short', year:'numeric'});
+}
+
+// labels can be plain strings or {label, value}
+function addChips(items){
+  const box = document.createElement('div');
+  box.className = 'chips';
+  items.forEach(it => {
+    const label = typeof it === 'string' ? it : it.label;
+    const value = typeof it === 'string' ? it : it.value;
+    const b = document.createElement('button');
+    b.className = 'chip';
+    b.textContent = label;
+    b.onclick = () => {
+      lockChoices();
+      if (value === 'Start new chat') newChat(); else send(value, label);
+    };
+    box.appendChild(b);
+  });
+  $('msgs').appendChild(box);
+  scrollDown();
+}
+
+function addDatePicker(cfg){
+  const box = document.createElement('div');
+  box.className = 'pick';
+  const inp = document.createElement('input');
+  inp.type = 'date';
+  inp.min = cfg.min;
+  inp.max = cfg.max;
+  const closed = (cfg.off_days || []).map(i => DAY_NAMES[i]).join(', ');
+  const hint = document.createElement('small');
+  hint.textContent = closed ? 'Closed on: ' + closed : '';
+  inp.onchange = () => {
+    const v = inp.value;
+    if (!v) return;
+    const day = (new Date(v + 'T00:00:00').getDay() + 6) % 7;   // Mon = 0 ... Sun = 6
+    if ((cfg.off_days || []).includes(day)) {
+      hint.textContent = 'We are closed on ' + DAY_NAMES[day] + '. Please choose another date.';
+      hint.className = 'err';
+      inp.value = '';
+      return;
+    }
+    send('I pick date ' + v, fmtDate(v));
+  };
+  box.appendChild(inp);
+  if (hint.textContent) box.appendChild(hint);
+  $('msgs').appendChild(box);
+  scrollDown();
+}
+
+function addSlots(date, times){
+  const box = document.createElement('div');
+  box.className = 'pick';
+  const sel = document.createElement('select');
+  const first = document.createElement('option');
+  first.value = ''; first.textContent = 'Select a time...'; first.selected = true; first.disabled = true;
+  sel.appendChild(first);
+  times.forEach(t => {
+    const o = document.createElement('option');
+    o.value = t; o.textContent = fmtTime(t);
+    sel.appendChild(o);
+  });
+  sel.selectedIndex = 0;
+  sel.onchange = () => {
+    const t = sel.value;
+    if (!t) return;
+    send('I choose ' + t + ' on ' + date, fmtTime(t));
+  };
+  box.appendChild(sel);
+  $('msgs').appendChild(box);
+  scrollDown();
+}
+
+function addCard(c){
+  const d = document.createElement('div');
+  d.className = 'm b ok';
+  const day = c.start.slice(0, 10), t1 = c.start.slice(11, 16), t2 = c.end.slice(11, 16);
+  d.textContent = '\u2705 ' + c.title + '\n\n\uD83D\uDCC5 Date: ' + fmtDate(day) +
+                  '\n\u23F0 Time: ' + fmtTime(t1) + ' - ' + fmtTime(t2);
+  if (c.meet_link) {
+    d.appendChild(document.createTextNode('\n\uD83C\uDFA5 '));
+    const a = document.createElement('a');
+    a.href = c.meet_link; a.target = '_blank'; a.textContent = 'Join with Google Meet';
+    d.appendChild(a);
+  }
+  d.appendChild(document.createTextNode('\n\nYou will receive a calendar invitation by email.'));
+  $('msgs').appendChild(d);
+  scrollDown();
+}
+
+function render(j){
+  const ui = j.ui || {};
+  if (ui.card) {
+    addCard(ui.card);
+    add('Is there anything else I can help you with?', 'b');
+  } else if (j.reply) {
+    add(j.reply, 'b');
+  }
+  if (ui.datepicker) addDatePicker(ui.datepicker);
+  if (ui.slots && ui.slots.times && ui.slots.times.length) addSlots(ui.slots.date, ui.slots.times);
+  if (ui.options && ui.options.length) addChips(ui.options);
+  if (ui.buttons && ui.buttons.length) addChips(ui.buttons);
+}
+
+function showUsage(u){
+  $('usage').innerHTML = 'Balance: $' + u.balance_usd.toFixed(4) +
+    (u.total_tokens !== undefined ? '<br>Tokens used: ' + u.total_tokens : '');
+}
+
+async function refreshUsage(){
+  const r = await fetch('/api/usage/' + encodeURIComponent(email));
+  if (r.ok) showUsage(await r.json());
+}
+
+function switchUser(){
+  localStorage.removeItem('email');
+  localStorage.removeItem('name');
+  location.reload();
+}
+
+function greet(name){
+  add('Hi' + (name ? ' ' + name : '') + '! How can I assist you today?\nPlease choose one of the options below:', 'b');
+  addChips(MENU);
+}
+
+async function newChat(){
+  try {
+    await fetch('/api/reset', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({email})});
+  } catch(e) {}
+  $('msgs').innerHTML = '';
+  greet(userName);
+}
+
+async function register(){
+  const name = $('name').value.trim(), em = $('email').value.trim();
+  if(!name || !em) return alert('Enter name and email');
+  const r = await fetch('/api/register', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({name, email:em})});
+  if(!r.ok) return alert('Registration failed');
+  const u = await r.json();
+  email = em;
+  userName = u.name || name;
+  localStorage.setItem('email', email);
+  localStorage.setItem('name', userName);
+  startChat(userName);
+}
+
+function startChat(name){
+  $('login').style.display = 'none';
+  $('chat').style.display = 'flex';
+  $('who').innerHTML = esc(email) + ' <a onclick="newChat()">new chat</a> <a onclick="switchUser()">switch user</a>';
+  greet(name);
+  refreshUsage();
+}
+
+async function send(preset, shown){
+  const t = (typeof preset === 'string' ? preset : $('text').value).trim();
+  if(!t) return;
+  if (typeof preset !== 'string') $('text').value = '';
+  lockChoices();
+  add(shown || t, 'u');
+  const wait = add('...', 'b');
+  try{
+    const r = await fetch('/api/chat', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({email, message:t})});
+    const j = await r.json();
+    if(!r.ok){ wait.textContent = j.detail || 'Error'; return; }
+    wait.remove();
+    render(j);
+    refreshUsage();
+  }catch(e){ wait.textContent = 'Network error'; }
+}
+
+if(email){
+  fetch('/api/usage/' + encodeURIComponent(email)).then(r => { if(r.ok) startChat(userName); });
+}
+</script>
+</body>
+</html>
